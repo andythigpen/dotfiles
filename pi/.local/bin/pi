@@ -1,0 +1,566 @@
+#!/usr/bin/env bash
+
+export PI_SANDBOX_CONFIG="${PI_SANDBOX_CONFIG:-$HOME/.dotfiles/pi/sandbox}"
+
+if [[ -f "$PI_SANDBOX_CONFIG/.env" ]]; then
+    source "$PI_SANDBOX_CONFIG/.env"
+fi
+
+export PI_WORKING_DIR="${PI_WORKING_DIR:-$HOME/Projects/pi}"
+export PI_SANDBOX="${PI_SANDBOX:-pi}"
+export PI_REMOTE="${PI_REMOTE:-pi}"
+export PI_BRANCH="${PI_BRANCH:-agent}"
+
+usage() {
+    cat <<'EOF'
+Usage: pi <command>
+
+Commands:
+  init                       Initialize the cloned repository
+  push [--force]             Push the local HEAD to the clone
+  pull                       Pull the agent branch from the clone
+  start                      Start the sandbox
+  stop                       Stop the sandbox
+  restart                    Restart the sandbox
+  rm                         Stop and remove the sandbox
+  status                     Show sandbox and repository status
+  allow <rule> [<rule> ...]  Add network allow rules
+  build                      Recreate the sandbox
+  help, --help               Show this usage text
+
+Environment variables:
+  PI_WORKING_DIR      Clone parent directory (default: $HOME/Projects/pi)
+  PI_SANDBOX          Sandbox name (default: pi)
+  PI_SANDBOX_CONFIG   Sandbox config directory (default: $HOME/.dotfiles/pi/sandbox)
+  PI_REMOTE           Git remote name (default: pi)
+  PI_BRANCH           Git branch name (default: agent)
+
+Machine-specific defaults can be set in $PI_SANDBOX_CONFIG/.env.
+EOF
+}
+
+cloned_repo_path() {
+    local repo_root="$1"
+    printf '%s/%s\n' "$PI_WORKING_DIR" "${repo_root##*/}"
+}
+
+validate_pi_remote() {
+    local repo_root="$1" cloned_repo="$2" remote_url
+
+    if ! remote_url="$(git -C "$repo_root" remote get-url "$PI_REMOTE" 2>/dev/null)"; then
+        printf 'Error: git remote "%s" does not exist. Run init first.\n' "$PI_REMOTE" >&2
+        return 1
+    fi
+    if [[ "$remote_url" != "$cloned_repo" ]]; then
+        printf 'Error: git remote "%s" points to "%s", expected "%s".\n' \
+            "$PI_REMOTE" "$remote_url" "$cloned_repo" >&2
+        return 1
+    fi
+}
+
+init() {
+    if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        printf 'Error: current directory is not inside a git repository.\n' >&2
+        return 1
+    fi
+
+    local repo_root cloned_repo current_head remote
+    local -a remotes
+
+    repo_root="$(git rev-parse --show-toplevel)" || return 1
+    cloned_repo="$(cloned_repo_path "$repo_root")"
+    mkdir -p "$PI_WORKING_DIR" || return 1
+
+    if ! git -C "$cloned_repo" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        current_head="$(git rev-parse HEAD)" || return 1
+        git clone --no-checkout "$repo_root" "$cloned_repo" || return 1
+        git -C "$cloned_repo" checkout -B "$PI_BRANCH" "$current_head" || return 1
+
+        mapfile -t remotes < <(git -C "$cloned_repo" remote)
+        for remote in "${remotes[@]}"; do
+            git -C "$cloned_repo" remote remove "$remote" || return 1
+        done
+        # push updates the clone's checked-out branch and immediately resets
+        # its work tree below, so allow updating the current branch.
+        git -C "$cloned_repo" config receive.denyCurrentBranch ignore
+    fi
+
+    if ! git -C "$repo_root" remote get-url "$PI_REMOTE" >/dev/null 2>&1; then
+        git -C "$repo_root" remote add "$PI_REMOTE" "$cloned_repo" || return 1
+    fi
+    validate_pi_remote "$repo_root" "$cloned_repo"
+}
+
+push() {
+    local force=0 repo_root cloned_repo cloned_status cloned_head pushed_head current_head local_branch
+
+    if [[ "${1:-}" == --force ]]; then
+        force=1
+        shift
+    fi
+
+    if ! repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+        printf 'Error: current directory is not inside a git repository.\n' >&2
+        return 1
+    fi
+    cloned_repo="$(cloned_repo_path "$repo_root")"
+    validate_pi_remote "$repo_root" "$cloned_repo" || return 1
+
+    if ! cloned_status="$(git -C "$cloned_repo" status --porcelain 2>/dev/null)"; then
+        printf 'Error: cloned repository does not exist at "%s".\n' "$cloned_repo" >&2
+        return 1
+    fi
+    if [[ -n "$cloned_status" ]]; then
+        printf 'Error: cloned repository has local modifications to non-ignored files.\n' >&2
+        return 1
+    fi
+
+    if ! cloned_head="$(git -C "$cloned_repo" rev-parse "$PI_BRANCH" 2>/dev/null)"; then
+        printf 'Error: branch "%s" does not exist in the cloned repository.\n' "$PI_BRANCH" >&2
+        return 1
+    fi
+    if ((!force)) && ! git -C "$repo_root" merge-base --is-ancestor "$cloned_head" HEAD >/dev/null 2>&1; then
+        printf 'Error: branch "%s" in the cloned repository contains commits not present in the local repository.\n' "$PI_BRANCH" >&2
+        return 1
+    fi
+
+    pushed_head="$(git -C "$repo_root" rev-parse HEAD)" || return 1
+    local_branch="$(git -C "$repo_root" branch --show-current)" || return 1
+    local_branch="${local_branch:-HEAD}"
+    # Push targets the clone's checked-out branch; its work tree is reset right
+    # after, so allow updating the current branch (also covers clones created
+    # before init set this config).
+    git -C "$cloned_repo" config receive.denyCurrentBranch ignore
+    local -a push_opts=()
+    (( force )) && push_opts+=(--force)
+    git -C "$repo_root" push "${push_opts[@]}" "$PI_REMOTE" "HEAD:$PI_BRANCH" || return 1
+
+    git -C "$cloned_repo" checkout "$PI_BRANCH" || return 1
+    git -C "$cloned_repo" reset --hard "$pushed_head" || return 1
+    current_head="$(git -C "$cloned_repo" rev-parse HEAD)" || return 1
+
+    printf 'To %s\n   %s..%s  %s -> %s\n' \
+        "$cloned_repo" "${cloned_head:0:7}" "${current_head:0:7}" "$local_branch" "$PI_BRANCH"
+}
+
+pull() {
+    local repo_root cloned_repo local_status previous_head fetched_head current_head local_branch
+
+    if ! repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+        printf 'Error: current directory is not inside a git repository.\n' >&2
+        return 1
+    fi
+    cloned_repo="$(cloned_repo_path "$repo_root")"
+    validate_pi_remote "$repo_root" "$cloned_repo" || return 1
+
+    local_status="$(git -C "$repo_root" status --porcelain)" || return 1
+    if [[ -n "$local_status" ]]; then
+        printf 'Error: local repository has modifications to non-ignored files.\n' >&2
+        return 1
+    fi
+
+    git -C "$repo_root" fetch "$PI_REMOTE" "$PI_BRANCH" || return 1
+    previous_head="$(git -C "$repo_root" rev-parse HEAD)" || return 1
+    fetched_head="$(git -C "$repo_root" rev-parse FETCH_HEAD)" || return 1
+
+    if ! git -C "$repo_root" merge-base --is-ancestor HEAD "$fetched_head"; then
+        printf 'Error: fetched commit(s) cannot be fast-forward merged from the current HEAD.\n' >&2
+        return 1
+    fi
+
+    local_branch="$(git -C "$repo_root" branch --show-current)" || return 1
+    local_branch="${local_branch:-HEAD}"
+    git -C "$repo_root" merge --ff-only "$fetched_head" || return 1
+    current_head="$(git -C "$repo_root" rev-parse HEAD)" || return 1
+
+    printf 'From %s\n   %s..%s  %s -> %s\n' \
+        "$cloned_repo" "${previous_head:0:7}" "${current_head:0:7}" "$PI_BRANCH" "$local_branch"
+}
+
+sandbox_image() {
+    local image
+
+    if command -v yq >/dev/null 2>&1; then
+        image="$(yq -r '.image // ""' "$PI_SANDBOX_CONFIG/Sandboxfile")" || return 1
+    elif command -v python3 >/dev/null 2>&1; then
+        image="$(
+            python3 - "$PI_SANDBOX_CONFIG/Sandboxfile" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as sandbox_file:
+    config = yaml.safe_load(sandbox_file) or {}
+
+if not isinstance(config, dict):
+    raise ValueError("Sandboxfile must be a YAML mapping.")
+
+image = config.get("image")
+if not isinstance(image, str) or not image:
+    raise ValueError("Sandboxfile must contain a non-empty image string.")
+
+print(image)
+PY
+        )" || return 1
+    else
+        printf 'Error: reading Sandboxfile requires yq or python3 with PyYAML installed.\n' >&2
+        return 1
+    fi
+
+    if [[ -z "$image" || "$image" == null ]]; then
+        printf 'Error: Sandboxfile must contain a non-empty image string.\n' >&2
+        return 1
+    fi
+    printf '%s\n' "$image"
+}
+
+build_image() {
+    local image="${1:-}"
+    local -a load_status
+
+    if [[ -z "$image" ]]; then
+        image="$(sandbox_image)" || return 1
+    fi
+    if [[ ! -f "$PI_SANDBOX_CONFIG/Dockerfile" ]]; then
+        printf 'Error: Dockerfile does not exist at "%s".\n' "$PI_SANDBOX_CONFIG/Dockerfile" >&2
+        return 1
+    fi
+
+    docker build -t "$image" -f "$PI_SANDBOX_CONFIG/Dockerfile" "$PI_SANDBOX_CONFIG" || return 1
+    docker save "$image" | msb load
+    load_status=("${PIPESTATUS[@]}")
+    if ((load_status[0] != 0)); then
+        return "${load_status[0]}"
+    elif ((load_status[1] != 0)); then
+        return "${load_status[1]}"
+    fi
+}
+
+create_sandbox() {
+    local create_command=(msb run --detach --replace --file "$PI_SANDBOX_CONFIG/Sandboxfile" --name "$PI_SANDBOX" --mount-dir "$PI_WORKING_DIR:$PI_WORKING_DIR:rw,uid=1000,gid=1000" --workdir "$PI_WORKING_DIR")
+    local override_file image images_json image_present
+
+    if [[ ! -f "$PI_SANDBOX_CONFIG/Sandboxfile" ]]; then
+        printf 'Error: required sandbox config does not exist at "%s".\n' "$PI_SANDBOX_CONFIG/Sandboxfile" >&2
+        return 1
+    fi
+    mkdir -p "$PI_WORKING_DIR" "$PI_SANDBOX_CONFIG/data" || return 1
+
+    image="$(sandbox_image)" || return 1
+    images_json="$(msb image ls --format json)" || return 1
+    if ! image_present="$(printf '%s' "$images_json" | jq -r --arg image "$image" \
+        'if type == "array" then any(.[]; .reference == $image) else error("expected an image list") end')"; then
+        printf 'Error: unable to determine whether image "%s" exists.\n' "$image" >&2
+        return 1
+    fi
+    if [[ "$image_present" != true ]]; then
+        build_image "$image" || return 1
+    fi
+
+    if [[ -d "$PI_SANDBOX_CONFIG/overrides" ]]; then
+        while IFS= read -r -d '' override_file; do
+            create_command+=(--file "$override_file")
+        done < <(find "$PI_SANDBOX_CONFIG/overrides" -maxdepth 1 -type f -print0 | sort -z)
+    fi
+
+    "${create_command[@]}"
+}
+
+build() {
+    local sandbox_json sandbox_status ps_exit recreate
+
+    sandbox_json="$(msb ps "$PI_SANDBOX" --format json 2>/dev/null)"
+    ps_exit=$?
+    if ((ps_exit == 0)); then
+        if ! sandbox_status="$(printf '%s' "$sandbox_json" | jq -er '.status')"; then
+            printf 'Unable to determine status for sandbox "%s".\n' "$PI_SANDBOX" >&2
+            return 1
+        fi
+        if [[ "$sandbox_status" == "Running" ]]; then
+            if ! read -r -p "Sandbox \"$PI_SANDBOX\" is running. Recreate it? [y/N] " recreate; then
+                return 0
+            fi
+            if [[ ! "$recreate" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+                return 0
+            fi
+            rm || return 1
+            build_image || return 1
+            start
+            return
+        fi
+    elif ((ps_exit != 1)); then
+        printf 'Error: unable to inspect sandbox "%s" (msb ps exited %d).\n' "$PI_SANDBOX" "$ps_exit" >&2
+        return "$ps_exit"
+    fi
+
+    build_image || return 1
+    create_sandbox
+}
+
+start() {
+    local sandbox_json sandbox_status ps_exit
+
+    sandbox_json="$(msb ps "$PI_SANDBOX" --format json 2>/dev/null)"
+    ps_exit=$?
+    if ((ps_exit == 1)); then
+        create_sandbox
+        return
+    elif ((ps_exit != 0)); then
+        printf 'Error: unable to inspect sandbox "%s" (msb ps exited %d).\n' "$PI_SANDBOX" "$ps_exit" >&2
+        return "$ps_exit"
+    fi
+
+    if ! sandbox_status="$(printf '%s' "$sandbox_json" | jq -er '.status')"; then
+        printf 'Unable to determine status for sandbox "%s".\n' "$PI_SANDBOX" >&2
+        return 1
+    fi
+
+    case "$sandbox_status" in
+    Running)
+        printf 'Sandbox "%s" is running.\n' "$PI_SANDBOX"
+        return 0
+        ;;
+    Stopped)
+        msb start "$PI_SANDBOX" || return 1
+        msb exec --detach "$PI_SANDBOX" -- /usr/local/bin/start-pi-web
+        ;;
+    *)
+        printf 'Unknown status "%s" for sandbox "%s".\n' "$sandbox_status" "$PI_SANDBOX" >&2
+        return 1
+        ;;
+    esac
+}
+
+stop() {
+    local ps_exit
+
+    msb ps "$PI_SANDBOX" --format json >/dev/null
+    ps_exit=$?
+    if ((ps_exit == 1)); then
+        printf 'Error: sandbox "%s" does not exist.\n' "$PI_SANDBOX" >&2
+        return 1
+    elif ((ps_exit != 0)); then
+        return "$ps_exit"
+    fi
+
+    msb stop "$PI_SANDBOX"
+}
+
+restart() {
+    stop || return 1
+    start
+}
+
+rm() {
+    stop || return 1
+    msb rm "$PI_SANDBOX"
+}
+
+status() {
+    local repo_root cloned_repo local_branch cloned_branch local_head cloned_head
+    local msb_exit=0 commit_count
+
+    msb status "$PI_SANDBOX" || msb_exit=$?
+
+    if ! repo_root="$(git rev-parse --show-toplevel 2>/dev/null)"; then
+        printf 'Error: current directory is not inside a git repository.\n' >&2
+        return 1
+    fi
+    cloned_repo="$(cloned_repo_path "$repo_root")"
+
+    if [[ ! -d "$cloned_repo" ]]; then
+        printf 'Error: cloned repository does not exist yet at "%s". Run "pi init" first.\n' "$cloned_repo" >&2
+        return 1
+    fi
+
+    git -C "$cloned_repo" status || return 1
+    validate_pi_remote "$repo_root" "$cloned_repo" || return 1
+    local_head="$(git -C "$repo_root" rev-parse HEAD)" || return 1
+    cloned_head="$(git -C "$cloned_repo" rev-parse HEAD)" || return 1
+    local_branch="$(git -C "$repo_root" branch --show-current)" || return 1
+    cloned_branch="$(git -C "$cloned_repo" branch --show-current)" || return 1
+    local_branch="${local_branch:-HEAD}"
+    cloned_branch="${cloned_branch:-HEAD}"
+
+    if [[ "$cloned_head" == "$local_head" ]]; then
+        printf 'Cloned branch "%s" is up to date with local branch "%s".\n' "$cloned_branch" "$local_branch"
+    elif git -C "$repo_root" merge-base --is-ancestor "$cloned_head" "$local_head" >/dev/null 2>&1; then
+        commit_count="$(git -C "$repo_root" rev-list --count "$cloned_head..$local_head")" || return 1
+        printf 'Cloned branch "%s" is behind local branch "%s" by %s commit(s).\n' \
+            "$cloned_branch" "$local_branch" "$commit_count"
+    elif git -C "$cloned_repo" merge-base --is-ancestor "$local_head" "$cloned_head" >/dev/null 2>&1; then
+        commit_count="$(git -C "$cloned_repo" rev-list --count "$local_head..$cloned_head")" || return 1
+        printf 'Cloned branch "%s" is ahead of local branch "%s" by %s commit(s).\n' \
+            "$cloned_branch" "$local_branch" "$commit_count"
+    else
+        printf 'Cloned branch "%s" has diverged from local branch "%s".\n' "$cloned_branch" "$local_branch"
+    fi
+
+    return "$msb_exit"
+}
+
+allow() {
+    local sandbox_file="$PI_SANDBOX_CONFIG/Sandboxfile"
+    local net_conf="$PI_SANDBOX_CONFIG/overrides/99-net.yaml"
+    local sandbox_json sandbox_status restart rules_json default_allow_json ps_exit
+    local net_created=0 action=restart prompt=Restart
+
+    if (($# == 0)); then
+        printf 'Usage: pi allow <rule> [<rule> ...]\n' >&2
+        return 1
+    fi
+    if [[ ! -f "$net_conf" ]]; then
+        if [[ ! -f "$sandbox_file" ]]; then
+            printf 'Error: Sandboxfile does not exist at "%s".\n' "$sandbox_file" >&2
+            return 1
+        fi
+        net_created=1
+        action=rebuild
+        prompt=Rebuild
+    fi
+    mkdir -p "$PI_SANDBOX_CONFIG/overrides" || return 1
+
+    if command -v yq >/dev/null 2>&1; then
+        rules_json="$(jq -cn --args '$ARGS.positional' -- "$@")" || return 1
+        if ((net_created)); then
+            default_allow_json="$(yq -o=json -I=0 '.network.allow // []' "$sandbox_file")" || return 1
+            if ! default_allow_json="$(printf '%s' "$default_allow_json" | jq -c \
+                'if type == "array" then . else error("Sandboxfile network.allow must be a list") end')"; then
+                printf 'Error: Sandboxfile network.allow must be a list.\n' >&2
+                return 1
+            fi
+            yq -n ".network.allow = $default_allow_json + $rules_json" >"$net_conf" || return 1
+        else
+            yq -i ".network.allow += $rules_json" "$net_conf" || return 1
+        fi
+    elif command -v python3 >/dev/null 2>&1; then
+        python3 - "$sandbox_file" "$net_conf" "$@" <<'PY' || return 1
+import os
+import sys
+
+try:
+    import yaml
+except ImportError:
+    print("Error: PyYAML is required when yq is not installed.", file=sys.stderr)
+    sys.exit(1)
+
+sandbox_path = sys.argv[1]
+path = sys.argv[2]
+rules = sys.argv[3:]
+created = not os.path.exists(path)
+
+if created:
+    config = {}
+else:
+    with open(path, encoding="utf-8") as config_file:
+        config = yaml.safe_load(config_file)
+    if config is None:
+        config = {}
+
+if not isinstance(config, dict):
+    raise ValueError("Network override must be a YAML mapping.")
+
+network = config.get("network")
+if network is None:
+    network = {}
+    config["network"] = network
+elif not isinstance(network, dict):
+    raise ValueError("The network field must be a YAML mapping.")
+
+if created:
+    with open(sandbox_path, encoding="utf-8") as sandbox_file:
+        sandbox_config = yaml.safe_load(sandbox_file) or {}
+    if not isinstance(sandbox_config, dict):
+        raise ValueError("Sandboxfile must be a YAML mapping.")
+    sandbox_network = sandbox_config.get("network") or {}
+    if not isinstance(sandbox_network, dict):
+        raise ValueError("Sandboxfile network must be a YAML mapping.")
+    allow = sandbox_network.get("allow") or []
+    if not isinstance(allow, list):
+        raise ValueError("Sandboxfile network.allow must be a YAML list.")
+    allow = list(allow)
+else:
+    allow = network.get("allow")
+    if allow is None:
+        allow = []
+    elif not isinstance(allow, list):
+        raise ValueError("The network.allow field must be a YAML list.")
+
+allow.extend(rules)
+network["allow"] = allow
+
+with open(path, "w", encoding="utf-8") as config_file:
+    yaml.safe_dump(config, config_file, sort_keys=False)
+PY
+    else
+        printf 'Error: allow requires yq or python3 with PyYAML installed.\n' >&2
+        return 1
+    fi
+
+    sandbox_json="$(msb ps "$PI_SANDBOX" --format json)"
+    ps_exit=$?
+    if ((ps_exit == 0)); then
+        if ! sandbox_status="$(printf '%s' "$sandbox_json" | jq -er '.status')"; then
+            printf 'Warning: unable to determine status for sandbox "%s"; %s skipped.\n' \
+                "$PI_SANDBOX" "$action" >&2
+            return 0
+        fi
+        if [[ "$sandbox_status" == "Running" ]]; then
+            if read -r -p "$prompt sandbox \"$PI_SANDBOX\" so the new rules can take effect? [y/N] " restart &&
+                [[ "$restart" =~ ^[Yy]([Ee][Ss])?$ ]]; then
+                if ((net_created)); then
+                    build || return 1
+                else
+                    stop || return 1
+                    start || return 1
+                fi
+            fi
+        fi
+    elif ((ps_exit != 1)); then
+        printf 'Warning: unable to check sandbox "%s" (msb ps exited %d); %s skipped.\n' \
+            "$PI_SANDBOX" "$ps_exit" "$action" >&2
+    fi
+}
+
+# Show usage if --help appears anywhere in the arguments
+for arg in "$@"; do
+    if [[ "$arg" == --help ]]; then
+        usage
+        exit 0
+    fi
+done
+
+case "${1:-}" in
+init | pull | start | stop | restart | rm | status | allow | build)
+    command="$1"
+    shift
+    if [[ "$command" != allow && $# -gt 0 ]]; then
+        printf 'Error: %s does not accept additional arguments.\n' "$command" >&2
+        exit 2
+    fi
+    "$command" "$@"
+    ;;
+push)
+    command="$1"
+    shift
+    if [[ $# -gt 1 || ($# -eq 1 && "$1" != --force) ]]; then
+        printf 'Error: %s accepts at most one argument: --force.\n' "$command" >&2
+        exit 2
+    fi
+    "$command" "$@"
+    ;;
+help | --help)
+    if (($# > 1)); then
+        printf 'Error: %s does not accept additional arguments.\n' "$1" >&2
+        exit 2
+    fi
+    usage
+    ;;
+"")
+    usage
+    ;;
+*)
+    printf 'Unknown command: %s\n\n' "$1" >&2
+    usage >&2
+    exit 1
+    ;;
+esac

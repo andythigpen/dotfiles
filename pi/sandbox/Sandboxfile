@@ -1,0 +1,69 @@
+# Sandboxfile for the pi coding agent
+# Start with: msb run --file Sandboxfile --name pi-agent
+#
+# Secrets are read from the HOST environment at sandbox startup.
+# Make sure this is set in the shell that runs `msb run`:
+#   export OPENCODE_API_KEY="sk-..."
+#
+# Image: build locally first, then load into the msb cache —
+#   docker build -t pi-agent:local .
+#   docker save pi-agent:local | msb load
+
+image: "pi-agent:local"
+pull_policy: never          # local cache only; fail if not loaded
+cpus: 2
+memory: "4G"
+shell: "/bin/bash"
+workdir: "/workspace"
+ports:
+  - "127.0.0.1:8504:8504"
+
+# Persist Pi, PI WEB, and XDG configuration and session state across recreation.
+mounts:
+  - "./data:/home/node:rw,uid=1000,gid=1000"
+
+# --- Network: deny-by-default egress with an allowlist -------------------
+# A non-empty `allow` list implies deny-by-default egress.
+network:
+  strict: true                    # hostname rules require verifiable request authority (default)
+  tls:
+    enabled: true                 # TLS interception so HTTPS hostname rules can be enforced
+    verify_upstream: true
+  allow:
+    # DNS resolution via the sandbox gateway
+    - "dns"
+    # opencode API (the OPENCODE_API_KEY secret is bound to this host)
+    - "opencode.ai"
+    # Common development endpoints — trim to taste
+    - "github.com"
+    - "*.githubusercontent.com"
+    - "registry.npmjs.org"
+  http:
+    deny_response: true
+    deny_response_format: json
+    network_deny_message: "Network access to this host is blocked by policy. Ask the user to add it to the sandbox allowlist."
+    secret_deny_message: "The API key cannot be sent to this host. Ask the user to review the sandbox allowlist."
+
+# --- Scripts -------------------------------------------------------------
+# Callable via: msb exec pi-agent -- setup
+scripts:
+  setup: |
+    #!/bin/bash
+    set -euo pipefail
+    if ! command -v pi >/dev/null 2>&1; then
+      npm install -g @mariozechner/pi
+    fi
+    pi --version
+
+# --- Secrets: injected from the host, never visible inside the VM --------
+secrets:
+  OPENCODE_API_KEY:
+    # Omitting `value` reads the same-named host environment variable
+    # at sandbox startup; nothing is persisted to the sandbox config.
+    allow: ["opencode.ai"]
+    substitution:
+      headers: true
+      header_fields: ["authorization"]   # substitute only in the auth header
+      query: false
+      body: false
+    require_tls_identity: true

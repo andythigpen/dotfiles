@@ -1,0 +1,71 @@
+/* Catppuccin Mocha palette for PI WEB.
+ *
+ * Palette (https://github.com/catppuccin/catppuccin/blob/main/docs/style-guide.md):
+ *   base      #1e1e2e   mantle    #181825   crust     #11111b
+ *   surface0  #313244   surface1  #45475a   surface2  #585b70
+ *   overlay0  #6c7086   overlay1  #7f849c   overlay2  #9399b2
+ *   subtext0  #a6adc8   subtext1  #bac2de   text      #cdd6f4
+ *   rosewater #f5e0dc   pink      #f5c2e7   mauve     #cba6f7
+ *   red       #f38ba8   peach     #fab387   yellow    #f9e2af
+ *   green     #a6e3a1   teal      #94e2d5   sky       #89dceb
+ *   blue      #89b4fa   lavender  #b4befe
+ */
+:root {
+  --pi-font: system-ui, sans-serif;
+  --pi-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Mocha accents: thinking reads as blue, tool activity as teal. */
+  --pi-thinking: color-mix(in srgb, #89b4fa 70%, var(--pi-text) 30%);
+  --pi-tool: color-mix(in srgb, #94e2d5 70%, var(--pi-text) 30%);
+
+  --pi-syntax-comment: var(--pi-muted);
+  --pi-syntax-keyword: var(--pi-accent);           /* blue     */
+  --pi-syntax-string: var(--pi-success);           /* green    */
+  --pi-syntax-number: var(--pi-warning);           /* yellow   */
+  --pi-syntax-title: var(--pi-accent);
+  --pi-syntax-deletion: var(--pi-danger);          /* red      */
+
+  --pi-chat-conversation-bg: #1e1e2e;              /* base: lighter than the shell bg */
+  --pi-chat-conversation-border: color-mix(in srgb, var(--pi-muted) 55%, var(--pi-border) 45%);
+  --pi-chat-user-bg: color-mix(in srgb, #a6e3a1 10%, #1e1e2e);
+  --pi-chat-user-border: color-mix(in srgb, #a6e3a1 50%, #1e1e2e);
+  --pi-chat-system-bg: color-mix(in srgb, var(--pi-surface) 40%, #1e1e2e);
+  --pi-chat-activity-bg: var(--pi-surface);
+  --pi-chat-compacting-bg: color-mix(in srgb, var(--pi-purple) 5%, #1e1e2e);
+
+  --pi-bg: #181825;                                /* mantle: shell + side panels */
+  --pi-surface: #313244;                           /* surface0 */
+  --pi-surface-hover: #45475a;                     /* surface1 */
+  --pi-terminal-bg: #11111b;                       /* crust    */
+  --pi-terminal-text: #cdd6f4;                     /* text     */
+  --pi-border: #45475a;                            /* surface1 */
+  --pi-border-muted: #313244;                      /* surface0 */
+  --pi-text: #cdd6f4;                              /* text     */
+  --pi-text-secondary: #bac2de;                    /* subtext1 */
+  --pi-text-bright: #f5e0dc;                       /* rosewater */
+  --pi-muted: #a6adc8;                             /* subtext0 */
+  --pi-dim: #9399b2;                               /* overlay2 */
+  --pi-accent: #89b4fa;                            /* blue     */
+  --pi-accent-border: color-mix(in srgb, #89b4fa 65%, #1e1e2e);
+  --pi-selection-bg: color-mix(in srgb, #b4befe 22%, #1e1e2e);   /* lavender */
+  --pi-success: #a6e3a1;                           /* green; also the user-message highlight */
+  --pi-success-border: #a6e3a1;
+  --pi-success-bg: color-mix(in srgb, #a6e3a1 15%, #1e1e2e);
+  --pi-success-surface: color-mix(in srgb, #a6e3a1 25%, #1e1e2e);
+  --pi-success-ring: #a6e3a155;
+  --pi-warning: #f9e2af;                           /* yellow   */
+  --pi-warning-border: #f9e2af;
+  --pi-warning-surface: color-mix(in srgb, #f9e2af 12%, #1e1e2e);
+  --pi-danger: #f38ba8;                            /* red      */
+  --pi-purple: #f5c2e7;                            /* pink     */
+  --pi-purple-border: #cba6f7;                     /* mauve    */
+  --pi-purple-surface: color-mix(in srgb, #f5c2e7 12%, #1e1e2e);
+  --pi-overlay: #11111bb3;                         /* crust    */
+  --pi-shadow-soft: #11111b44;
+  --pi-shadow: #11111b66;
+  --pi-shadow-strong: #11111b88;
+  --pi-bg-overlay-soft: #181825dd;                 /* mantle   */
+  --pi-bg-overlay: #181825e6;                      /* mantle   */
+  --pi-success-bg-overlay: #323c3fee;              /* success-bg + alpha */
+  --pi-terminal-selection: #45475a;                /* surface1 */
+}

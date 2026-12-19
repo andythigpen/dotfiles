@@ -8,6 +8,12 @@
 # Image: build locally first, then load into the msb cache —
 #   docker build -t pi-agent:local .
 #   docker save pi-agent:local | msb load
+#
+# Theme: the Catppuccin Mocha PI WEB theme ships in ./pi-web-theme-catppuccin,
+# is baked into the image at /opt/pi-web-plugins/catppuccin, and is set as the
+# default theme via PI_WEB_DEFAULT_THEME. start-pi-web links it into the
+# runtime plugins folder at every boot; the setup script re-links idempotently
+# in case a persisted data volume predates the image.
 
 image: "pi-agent:local"
 pull_policy: never          # local cache only; fail if not loaded
@@ -54,6 +60,15 @@ scripts:
       npm install -g @mariozechner/pi
     fi
     pi --version
+
+    # Ensure the bundled Catppuccin Mocha theme is linked into the live data
+    # dir (idempotent; start-pi-web does the same at every boot). msb only
+    # allows plain NAME references in dollar-brace expressions, so the script
+    # avoids shell variables: the image pins USER 1000:1000, hence the fixed
+    # home path. PI_WEB_DATA_DIR overrides are handled by start-pi-web.
+    mkdir -p /home/node/.pi-web/plugins
+    [ -e /home/node/.pi-web/plugins/catppuccin ] \
+      || ln -s /opt/pi-web-plugins/catppuccin /home/node/.pi-web/plugins/catppuccin
 
 # --- Secrets: injected from the host, never visible inside the VM --------
 secrets:

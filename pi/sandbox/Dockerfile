@@ -44,11 +44,17 @@ RUN apt-get update \
 COPY --from=builder /opt/agent /opt/agent
 COPY start-pi-web.sh /usr/local/bin/start-pi-web
 
+# Bundled theme-only PI WEB plugin; linked into $PI_WEB_DATA_DIR/plugins at boot
+# by start-pi-web (see start-pi-web.sh).
+COPY pi-web-theme-catppuccin /opt/pi-web-plugins/catppuccin
+
 USER 1000:1000
 
 ENV PATH="/opt/agent/bin:${PATH}"
 ENV PI_WEB_HOST=0.0.0.0
 ENV PI_WEB_PORT=8504
+# Make Catppuccin Mocha the gateway default theme (auto off: dark-only theme).
+ENV PI_WEB_DEFAULT_THEME='{"themeId":"catppuccin:catppuccin-mocha","auto":false}'
 EXPOSE 8504
 
 # Run both PI WEB processes directly; containers do not use user services.

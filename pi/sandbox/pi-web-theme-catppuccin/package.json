@@ -1,0 +1,30 @@
+{
+  "name": "pi-web-catppuccin-theme",
+  "version": "1.0.0",
+  "description": "Catppuccin Mocha theme for PI WEB",
+  "license": "MIT",
+  "files": ["assets"],
+  "piWeb": {
+    "plugins": [
+      {
+        "id": "catppuccin",
+        "browserRoot": "assets",
+        "themes": [
+          {
+            "id": "catppuccin-mocha",
+            "name": "Catppuccin Mocha",
+            "description": "Catppuccin Mocha dark palette for PI WEB.",
+            "order": 60,
+            "colorScheme": "dark",
+            "loadingScreen": {
+              "background": "#1e1e2e",
+              "foreground": "#cdd6f4",
+              "logo": "#89b4fa"
+            },
+            "stylesheets": [{ "id": "palette", "path": "mocha.css" }]
+          }
+        ]
+      }
+    ]
+  }
+}
